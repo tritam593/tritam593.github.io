@@ -2,8 +2,6 @@
 """Build website tĩnh từ các trang Python và bài viết Markdown phân cấp.
 
 Chạy `python build.py` để tạo thư mục dist/.
-Hỗ trợ chủ đề và chủ đề con lồng nhau trong content/blog/,
-và các trang tĩnh từ Markdown trong content/{research,teaching,about}/.
 """
 from __future__ import annotations
 
@@ -26,6 +24,15 @@ CONTENT = ROOT / "content"
 BLOG_CONTENT = CONTENT / "blog"
 STATIC = ROOT / "static"
 OUTPUT = ROOT / "dist"
+
+AVATAR_FALLBACK = (
+    "data:image/svg+xml;utf8,"
+    "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='220' viewBox='0 0 200 220'>"
+    "<rect width='200' height='220' fill='%23edf3ee'/>"
+    "<circle cx='100' cy='82' r='36' fill='%2391c8ad'/>"
+    "<path d='M36 205c8-40 34-60 64-60s56 20 64 60' fill='%2391c8ad'/>"
+    "</svg>"
+)
 
 
 def slugify(text: str) -> str:
@@ -96,7 +103,6 @@ def load_blog_tree(include_drafts: bool = False) -> tuple[list[dict], dict[tuple
         if metadata.get("draft", False) and not include_drafts:
             continue
 
-        # File _index.md hoặc index.md dùng để cấu hình tiêu đề/mô tả cho thư mục chủ đề
         if path.stem in ("_index", "index") and dir_slugs:
             topic_meta_overrides[dir_slugs] = {
                 "title": str(metadata.get("title") or humanize_slug(raw_dir_parts[-1])),
@@ -106,7 +112,6 @@ def load_blog_tree(include_drafts: bool = False) -> tuple[list[dict], dict[tuple
                 active_topic_paths.add(dir_slugs[:i])
             continue
 
-        # Ghi nhận tất cả các cấp thư mục cha của bài viết
         for i in range(1, len(dir_slugs) + 1):
             active_topic_paths.add(dir_slugs[:i])
 
@@ -131,7 +136,6 @@ def load_blog_tree(include_drafts: bool = False) -> tuple[list[dict], dict[tuple
 
     posts = sorted(posts, key=lambda item: item["date"], reverse=True)
 
-    # Xây dựng metadata đầy đủ cho từng nút trong cây chủ đề
     topics: dict[tuple[str, ...], dict] = {}
     for parts in sorted(active_topic_paths, key=lambda p: (len(p), p)):
         if not parts:
@@ -141,7 +145,6 @@ def load_blog_tree(include_drafts: bool = False) -> tuple[list[dict], dict[tuple
             rel_html = "blog/index.html"
         else:
             override = topic_meta_overrides.get(parts, {})
-            # Tìm tên gốc của thư mục nếu có bài viết thuộc nhánh này
             sample_raw = next(
                 (p["raw_dir_parts"][len(parts) - 1] for p in posts if p["topic_parts"][:len(parts)] == parts),
                 parts[-1],
@@ -161,14 +164,12 @@ def load_blog_tree(include_drafts: bool = False) -> tuple[list[dict], dict[tuple
             "posts": [p for p in posts if p["topic_parts"][:len(parts)] == parts],
         }
 
-    # Liên kết chủ đề cha -> danh sách chủ đề con trực tiếp
     for parts, node in topics.items():
         if parts:
             parent = parts[:-1]
             if parent in topics:
                 topics[parent]["children"].append(node)
 
-    # Gắn breadcrumb đầy đủ cho từng bài viết
     for post in posts:
         chain = [topics[post["topic_parts"][:i]] for i in range(len(post["topic_parts"]) + 1)]
         post["breadcrumbs"] = chain
@@ -303,26 +304,67 @@ def post_card(post: dict) -> str:
 </article>"""
 
 
+def build_home_page(posts: list[dict], include_drafts: bool = False) -> str:
+    """Dựng trang Home kiểu học thuật 2 cột: Sidebar trái + About Me phải."""
+    _, _, home_heading, _, home_body_html = load_section_page(
+        "home",
+        "Home",
+        "About Me",
+        f"I am a {SITE['role']} based in {SITE['location']}. Edit `content/home/index.md` to update your biography.",
+        include_drafts,
+    )
+
+    avatar_src = esc(SITE.get("avatar") or "/static/headshot.jpg")
+    contact_lines = [
+        f'Email: <a href="mailto:{esc(SITE["email"])}">{esc(SITE["email"])}</a>'
+    ]
+    if SITE.get("office"):
+        contact_lines.append(f'Office: {esc(SITE["office"])}')
+    if SITE.get("location"):
+        contact_lines.append(f'Location: {esc(SITE["location"])}')
+    contact_html = "<br>".join(contact_lines)
+
+    links = SITE.get("sidebar_links") or []
+    links_html = ""
+    if links:
+        items = "".join(
+            f'<li><a href="{esc(url)}">{esc(label)}</a></li>' for label, url in links if url
+        )
+        links_html = f'<h3>Links</h3><ul class="linked-list">{items}</ul>'
+
+    recent_html = ""
+    if posts:
+        recent_cards = "".join(post_card(p) for p in posts[:3])
+        recent_html = f"""<section class="home-recent">
+<div class="section-heading"><h2>Recent Notes &amp; Blog</h2>
+<a class="read-link" href="/blog/">All posts →</a></div>
+<div class="post-list">{recent_cards}</div></section>"""
+
+    return f"""<div class="home-layout">
+<aside class="sidebar">
+<img class="headshot" src="{avatar_src}" alt="{esc(SITE["name"])}" onerror="this.onerror=null;this.src='{AVATAR_FALLBACK}';">
+<h3>Contact Information</h3>
+<p>{contact_html}</p>
+{links_html}
+</aside>
+<div class="home-content">
+<div class="article-body home-bio">
+<h2>{esc(home_heading)}</h2>
+{home_body_html}
+</div>
+{recent_html}
+</div>
+</div>"""
+
+
 def build(posts: list[dict], topics: dict[tuple[str, ...], dict], include_drafts: bool = False) -> None:
     """Sinh các trang, cây chủ đề blog, search index, RSS feed và sitemap."""
     if OUTPUT.exists():
         shutil.rmtree(OUTPUT)
     shutil.copytree(STATIC, OUTPUT / "static")
 
-    # 1. Trang chủ
-    recent = "".join(post_card(p) for p in posts[:3]) or "<p>Blog posts will appear here.</p>"
-    home = f"""<section class="hero"><p class="eyebrow">{esc(SITE["role"])} · {esc(SITE["location"])}</p>
-<h1>Hello, I'm <span>{esc(SITE["name"])}</span>.</h1><p class="lead">{esc(SITE["description"])}</p>
-<div class="hero-actions"><a class="button primary" href="/research/">Explore my research</a>
-<a class="button secondary" href="/blog/">Read the blog</a></div></section>
-<section class="section-grid"><div><p class="eyebrow">ABOUT</p><h2>Research interests</h2>
-<p>Machine Learning · Natural Language Processing · Computer Vision · Deep Learning</p>
-<a class="read-link" href="/research/">More about research →</a></div>
-<div><p class="eyebrow">ELSEWHERE</p><h2>Find me online</h2>
-<p><a href="{esc(SITE["github"])}">GitHub</a> · <a href="{esc(SITE["scholar"] or "#")}">Google Scholar</a></p></div></section>
-<section class="section"><div class="section-heading"><div><p class="eyebrow">RECENT WRITING</p><h2>Latest blog posts</h2></div>
-<a class="read-link" href="/blog/">All posts →</a></div><div class="post-list">{recent}</div></section>"""
-    write_page("index.html", "Home", home, "Home")
+    # 1. Trang chủ 2 cột kiểu học thuật
+    write_page("index.html", "Home", build_home_page(posts, include_drafts), "Home")
 
     # 2. Trang gốc /blog/
     root_topic = topics[()]
@@ -338,7 +380,7 @@ def build(posts: list[dict], topics: dict[tuple[str, ...], dict], include_drafts
 <div class="post-list" id="post-list">{cards}</div>"""
     write_page("blog/index.html", "Blog", blog, "Blog")
 
-    # 3. Các trang chủ đề và chủ đề con (/blog/<topic>/, /blog/<topic>/<subtopic>/, ...)
+    # 3. Các trang chủ đề và chủ đề con
     for parts, node in topics.items():
         if not parts:
             continue
